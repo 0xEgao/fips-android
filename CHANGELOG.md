@@ -22,3 +22,15 @@ The first release.
 - **Other apps can use the node**, with the user's permission, through the
   client library in `android/client`.
 - **A VPN for apps that don't know FIPS**, off by default.
+- A test that reads the node's privacy settings back, so a fips update can't
+  change them unnoticed. ([#6](https://github.com/Origami74/fips-android/pull/6))
+
+### Fixed
+
+- **A linked iPhone no longer loses its Bluetooth link after two minutes.** An
+  iPhone can stop advertising once it is linked. The app took that silence for
+  a broken scanner and restarted Bluetooth, which closed the link.
+  ([#8](https://github.com/Origami74/fips-android/pull/8))
+- **A busy or hostile Wi-Fi can't fill the app's memory.** It now follows at
+  most 16 names found on the local network, and keeps the peers it is
+  connected to. ([#10](https://github.com/Origami74/fips-android/pull/10))
