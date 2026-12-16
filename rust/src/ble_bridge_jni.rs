@@ -26,6 +26,8 @@ use jni::{JNIEnv, JavaVM};
 use fips::transport::ble::addr::BleAddr;
 use fips::transport::ble::io_android::{AndroidBleBridge, AndroidRadio, BleRadioSlot};
 
+use crate::jni_guard;
+
 /// Process-wide JavaVM, captured in `bleBridgeNew`. Needed to attach
 /// tokio worker threads to the JVM before issuing control upcalls.
 static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
@@ -323,24 +325,27 @@ pub extern "system" fn Java_org_fips_node_core_NativeCore_bleBridgeNew(
     _class: JClass,
     radio: JObject,
 ) -> jlong {
-    capture_java_vm(&env);
-    let global = match env.new_global_ref(&radio) {
-        Ok(g) => g,
-        Err(_) => return 0,
-    };
-    let radio = Arc::new(KotlinRadio { radio: global });
-    let bridge = AndroidBleBridge::new(Arc::clone(&radio) as Arc<dyn AndroidRadio>);
-    let handle = {
-        let mut reg = registry();
-        let handle = reg.next;
-        reg.next += 1;
-        reg.bridges.insert(handle, Arc::clone(&bridge));
+    jni_guard::catch("bleBridgeNew", || {
+        capture_java_vm(&env);
+        let global = match env.new_global_ref(&radio) {
+            Ok(g) => g,
+            Err(_) => return 0,
+        };
+        let radio = Arc::new(KotlinRadio { radio: global });
+        let bridge = AndroidBleBridge::new(Arc::clone(&radio) as Arc<dyn AndroidRadio>);
+        let handle = {
+            let mut reg = registry();
+            let handle = reg.next;
+            reg.next += 1;
+            reg.bridges.insert(handle, Arc::clone(&bridge));
+            handle
+        };
+        // Install (replacing any prior radio) so the node — fresh, rebuilt after a
+        // BLE off/on cycle, or not yet built — ends up driving this one.
+        set_radio_bridge(bridge, radio);
         handle
-    };
-    // Install (replacing any prior radio) so the node — fresh, rebuilt after a
-    // BLE off/on cycle, or not yet built — ends up driving this one.
-    set_radio_bridge(bridge, radio);
-    handle
+    })
+    .unwrap_or(0)
 }
 
 /// Retract the radio behind `handle` from the node's slot, and release the
@@ -354,10 +359,12 @@ pub extern "system" fn Java_org_fips_node_core_NativeCore_bleBridgeClear(
     _class: JClass,
     handle: jlong,
 ) {
-    let removed = registry().bridges.remove(&handle);
-    if let Some(bridge) = removed {
-        clear_radio_bridge(&bridge);
-    }
+    jni_guard::catch("bleBridgeClear", || {
+        let removed = registry().bridges.remove(&handle);
+        if let Some(bridge) = removed {
+            clear_radio_bridge(&bridge);
+        }
+    });
 }
 
 /// Kotlin accepted an inbound L2CAP channel. Returns the allocated channel id.
@@ -370,13 +377,16 @@ pub extern "system" fn Java_org_fips_node_core_NativeCore_bleDeliverInbound(
     send_mtu: jint,
     recv_mtu: jint,
 ) -> jlong {
-    let Some(bridge) = bridge_ref(handle) else {
-        return 0;
-    };
-    let Some(ble_addr) = jstring_to_addr(&mut env, &addr) else {
-        return 0;
-    };
-    bridge.deliver_inbound(ble_addr, send_mtu.max(0) as u16, recv_mtu.max(0) as u16)
+    jni_guard::catch("bleDeliverInbound", || {
+        let Some(bridge) = bridge_ref(handle) else {
+            return 0;
+        };
+        let Some(ble_addr) = jstring_to_addr(&mut env, &addr) else {
+            return 0;
+        };
+        bridge.deliver_inbound(ble_addr, send_mtu.max(0) as u16, recv_mtu.max(0) as u16)
+    })
+    .unwrap_or(0)
 }
 
 /// Kotlin finished (ok) or failed an outbound dial. Returns the channel id, or 0.
@@ -391,20 +401,23 @@ pub extern "system" fn Java_org_fips_node_core_NativeCore_bleDeliverConnectResul
     send_mtu: jint,
     recv_mtu: jint,
 ) -> jlong {
-    let Some(bridge) = bridge_ref(handle) else {
-        return 0;
-    };
-    let ble_addr = jstring_to_addr(&mut env, &addr).unwrap_or(BleAddr {
-        adapter: "ble0".to_string(),
-        device: [0; 6],
-    });
-    bridge.deliver_connect_result(
-        connect_id,
-        ok != 0,
-        ble_addr,
-        send_mtu.max(0) as u16,
-        recv_mtu.max(0) as u16,
-    )
+    jni_guard::catch("bleDeliverConnectResult", || {
+        let Some(bridge) = bridge_ref(handle) else {
+            return 0;
+        };
+        let ble_addr = jstring_to_addr(&mut env, &addr).unwrap_or(BleAddr {
+            adapter: "ble0".to_string(),
+            device: [0; 6],
+        });
+        bridge.deliver_connect_result(
+            connect_id,
+            ok != 0,
+            ble_addr,
+            send_mtu.max(0) as u16,
+            recv_mtu.max(0) as u16,
+        )
+    })
+    .unwrap_or(0)
 }
 
 /// Kotlin discovered a FIPS peer advertising `psm`.
@@ -417,12 +430,14 @@ pub extern "system" fn Java_org_fips_node_core_NativeCore_bleDeliverScan(
     psm: jint,
     rssi: jint,
 ) {
-    let Some(bridge) = bridge_ref(handle) else {
-        return;
-    };
-    if let Some(ble_addr) = jstring_to_addr(&mut env, &addr) {
-        bridge.deliver_scan(ble_addr, psm.max(0) as u16, rssi_from_jint(rssi));
-    }
+    jni_guard::catch("bleDeliverScan", || {
+        let Some(bridge) = bridge_ref(handle) else {
+            return;
+        };
+        if let Some(ble_addr) = jstring_to_addr(&mut env, &addr) {
+            bridge.deliver_scan(ble_addr, psm.max(0) as u16, rssi_from_jint(rssi));
+        }
+    });
 }
 
 /// Android's `ScanResult.rssi` in dBm, as an optional signal strength.
@@ -484,8 +499,10 @@ pub extern "system" fn Java_org_fips_node_core_NativeCore_bleDeliverScanningStat
     _handle: jlong,
     on: jboolean,
 ) {
-    BLE_SCANNING.store(on != 0, Ordering::Relaxed);
-    BLE_SCANNING_KNOWN.store(true, Ordering::Relaxed);
+    jni_guard::catch("bleDeliverScanningState", || {
+        BLE_SCANNING.store(on != 0, Ordering::Relaxed);
+        BLE_SCANNING_KNOWN.store(true, Ordering::Relaxed);
+    });
 }
 
 /// Kotlin reports whether its BLE advertiser is live right now, pushed from the
@@ -498,8 +515,10 @@ pub extern "system" fn Java_org_fips_node_core_NativeCore_bleDeliverAdvertisingS
     _handle: jlong,
     on: jboolean,
 ) {
-    BLE_ADVERTISING.store(on != 0, Ordering::Relaxed);
-    BLE_ADVERTISING_KNOWN.store(true, Ordering::Relaxed);
+    jni_guard::catch("bleDeliverAdvertisingState", || {
+        BLE_ADVERTISING.store(on != 0, Ordering::Relaxed);
+        BLE_ADVERTISING_KNOWN.store(true, Ordering::Relaxed);
+    });
 }
 
 /// Kotlin read one L2CAP packet. Returns 1 if delivered, 0 if the channel is gone.
@@ -516,16 +535,19 @@ pub extern "system" fn Java_org_fips_node_core_NativeCore_bleChannelDeliverRecv(
     data: JByteArray,
     len: jint,
 ) -> jboolean {
-    let Some(bridge) = bridge_ref(handle) else {
-        return 0;
-    };
-    let n = len.max(0) as usize;
-    let mut buf = vec![0i8; n];
-    if env.get_byte_array_region(&data, 0, &mut buf).is_err() {
-        return 0;
-    }
-    let bytes: Vec<u8> = buf.into_iter().map(|b| b as u8).collect();
-    jboolean::from(bridge.deliver_recv_blocking(ch_id, &bytes))
+    jni_guard::catch("bleChannelDeliverRecv", || {
+        let Some(bridge) = bridge_ref(handle) else {
+            return 0;
+        };
+        let n = len.max(0) as usize;
+        let mut buf = vec![0i8; n];
+        if env.get_byte_array_region(&data, 0, &mut buf).is_err() {
+            return 0;
+        }
+        let bytes: Vec<u8> = buf.into_iter().map(|b| b as u8).collect();
+        jboolean::from(bridge.deliver_recv_blocking(ch_id, &bytes))
+    })
+    .unwrap_or(0)
 }
 
 /// Kotlin reports a channel closed (EOF / socket gone).
@@ -536,9 +558,11 @@ pub extern "system" fn Java_org_fips_node_core_NativeCore_bleChannelClosed(
     handle: jlong,
     ch_id: jlong,
 ) {
-    if let Some(bridge) = bridge_ref(handle) {
-        bridge.channel_closed(ch_id);
-    }
+    jni_guard::catch("bleChannelClosed", || {
+        if let Some(bridge) = bridge_ref(handle) {
+            bridge.channel_closed(ch_id);
+        }
+    });
 }
 
 /// Kotlin's per-channel writer thread pulls the next outbound packet, blocking up
@@ -553,33 +577,36 @@ pub extern "system" fn Java_org_fips_node_core_NativeCore_bleChannelNextSend(
     out: JByteArray,
     timeout_ms: jint,
 ) -> jint {
-    let Some(bridge) = bridge_ref(handle) else {
-        return -1;
-    };
-    match bridge.next_send(ch_id, Duration::from_millis(timeout_ms.max(0) as u64)) {
-        Some(bytes) => {
-            let i8buf: Vec<i8> = bytes.iter().map(|&b| b as i8).collect();
-            let cap = env.get_array_length(&out).unwrap_or(0).max(0) as usize;
-            if i8buf.len() > cap {
-                // The buffer is sized well above the reported MTU, so this
-                // should not happen; a truncated packet would desync the
-                // peer's framer, so the channel goes instead.
-                tracing::warn!(ch_id, len = i8buf.len(), cap, "BLE packet too large");
-                bridge.channel_closed(ch_id);
-                return -1;
+    jni_guard::catch("bleChannelNextSend", || {
+        let Some(bridge) = bridge_ref(handle) else {
+            return -1;
+        };
+        match bridge.next_send(ch_id, Duration::from_millis(timeout_ms.max(0) as u64)) {
+            Some(bytes) => {
+                let i8buf: Vec<i8> = bytes.iter().map(|&b| b as i8).collect();
+                let cap = env.get_array_length(&out).unwrap_or(0).max(0) as usize;
+                if i8buf.len() > cap {
+                    // The buffer is sized well above the reported MTU, so this
+                    // should not happen; a truncated packet would desync the
+                    // peer's framer, so the channel goes instead.
+                    tracing::warn!(ch_id, len = i8buf.len(), cap, "BLE packet too large");
+                    bridge.channel_closed(ch_id);
+                    return -1;
+                }
+                let n = i8buf.len();
+                if env.set_byte_array_region(&out, 0, &i8buf[..n]).is_err() {
+                    return -1;
+                }
+                n as jint
             }
-            let n = i8buf.len();
-            if env.set_byte_array_region(&out, 0, &i8buf[..n]).is_err() {
-                return -1;
+            None => {
+                if bridge.channel_open(ch_id) {
+                    0
+                } else {
+                    -1
+                }
             }
-            n as jint
         }
-        None => {
-            if bridge.channel_open(ch_id) {
-                0
-            } else {
-                -1
-            }
-        }
-    }
+    })
+    .unwrap_or(-1)
 }

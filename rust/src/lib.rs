@@ -10,6 +10,8 @@
 //!   Wi-Fi Aware), queued and handed to the running node over its control
 //!   socket.
 //! - `node_hooks` — the node's ends handed to the Android bridges.
+//! - `jni_guard` — what a panic in a JNI call does: logged, and turned into
+//!   the call's failure value instead of ending the process.
 //! - [`core`] — the node's lifecycle on one runtime, its status, and the
 //!   share hub other apps attach to.
 //!
@@ -27,6 +29,8 @@ pub mod bootstrap;
 pub mod config;
 pub mod core;
 pub mod identity;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod jni_guard;
 pub mod lanes;
 mod node_hooks;
 pub mod platform_peers;

@@ -81,6 +81,9 @@ To bring over a fix, diff the two files. What differs on purpose:
   failing channel doesn't end the accept loop. Advertised names aren't read.
 - **USB:** switching the lane off drops its links.
 - **VPN:** no HTTP or SOCKS exit.
+- **JNI:** every export runs its body through `jni_guard`, so a panic in the
+  native core is logged and answered with that call's failure value. In
+  Myco it ends the process.
 
 Changes to `fips-host` here are this repo's own from now on.
 

@@ -34,3 +34,7 @@ The first release.
 - **A busy or hostile Wi-Fi can't fill the app's memory.** It now follows at
   most 16 names found on the local network, and keeps the peers it is
   connected to. ([#10](https://github.com/Origami74/fips-android/pull/10))
+- **A failure in the native core no longer closes the app.** A panic in
+  any call from Kotlin ended the process, and with it the node, every
+  attached app's link and the VPN, with nothing in logcat. The call now
+  fails on its own, and the panic is logged under the tag `fips`.
